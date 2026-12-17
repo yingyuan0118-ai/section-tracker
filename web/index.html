@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>區段徵收追蹤器</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root { --bd:#d9dee5; --bg:#f6f8fa; --pri:#0b6e4f; --mut:#6b7280; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: "Noto Sans TC", system-ui, sans-serif; color:#1f2933; height:100vh; display:grid; grid-template-columns: 340px 1fr 420px; grid-template-rows: 52px 1fr; }
+header { grid-column:1/4; display:flex; align-items:center; gap:12px; padding:0 16px; border-bottom:1px solid var(--bd); background:#fff; }
+header h1 { font-size:18px; margin:0; flex:1; }
+button { font:inherit; padding:6px 12px; border:1px solid var(--bd); border-radius:6px; background:#fff; cursor:pointer; }
+button.pri { background:var(--pri); color:#fff; border-color:var(--pri); }
+button.on { background:var(--pri); color:#fff; border-color:var(--pri); }
+aside { border-right:1px solid var(--bd); display:flex; flex-direction:column; min-height:0; background:var(--bg); }
+.filters { padding:10px; display:grid; gap:8px; }
+.filters input, .filters select { width:100%; padding:7px 9px; border:1px solid var(--bd); border-radius:6px; font:inherit; }
+#list { overflow:auto; flex:1; }
+.item { padding:10px 12px; border-top:1px solid var(--bd); cursor:pointer; background:#fff; }
+.item:hover, .item.sel { background:#e8f3ee; }
+.item small { color:var(--mut); display:block; margin-top:2px; }
+.tag { display:inline-block; font-size:12px; padding:1px 7px; border-radius:10px; background:#e5e7eb; margin-right:4px; }
+#map { height:100%; }
+#detail { border-left:1px solid var(--bd); overflow:auto; padding:14px 16px; }
+#detail h2 { margin:0 0 4px; font-size:19px; }
+#detail h3 { margin:18px 0 8px; font-size:15px; border-bottom:1px solid var(--bd); padding-bottom:4px; }
+.muted { color:var(--mut); font-size:13px; }
+.timeline { list-style:none; padding:0; margin:0; }
+.timeline li { display:grid; grid-template-columns:22px 1fr; gap:6px; padding:5px 0; font-size:14px; }
+.dot { width:14px; height:14px; border-radius:50%; border:2px solid #b8c0cc; margin-top:3px; background:#fff; }
+.done .dot { background:var(--pri); border-color:var(--pri); }
+.cur .dot { background:#f59e0b; border-color:#f59e0b; box-shadow:0 0 0 4px #fde68a; }
+.exp .dot { border-style:dashed; border-color:#f59e0b; }
+.cur b { color:#b45309; }
+table { width:100%; border-collapse:collapse; font-size:13px; }
+th, td { padding:4px 6px; border-bottom:1px solid var(--bd); text-align:right; }
+th:first-child, td:first-child { text-align:left; }
+.stats { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin:8px 0; }
+.stat { background:var(--bg); border-radius:8px; padding:8px; text-align:center; }
+.stat b { display:block; font-size:16px; }
+.warn { background:#fef3c7; border:1px solid #fcd34d; padding:6px 8px; border-radius:6px; font-size:13px; margin:6px 0; }
+.range { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:8px; }
+.range input[type=date] { padding:4px; border:1px solid var(--bd); border-radius:6px; }
+a { color:#0b5cad; }
+.docs a { display:block; padding:3px 0; font-size:14px; }
+dialog { border:1px solid var(--bd); border-radius:10px; max-width:420px; }
+@media (max-width: 1000px) { body { grid-template-columns:1fr; grid-template-rows:52px 260px 320px auto; } header{grid-column:1;} aside{ order:3; } #detail{ border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+<h1>區段徵收追蹤器</h1>
+<span id="who" class="muted"></span>
+<button id="btnLogin">登入</button>
+<button id="btnNotify" style="display:none">通知設定</button>
+</header>
+<aside>
+<div class="filters">
+<input id="q" placeholder="搜尋計畫名稱、地區…">
+<select id="county"><option value="">全部縣市</option></select>
+<select id="status">
+<option value="">全部狀態</option><option value="planned">規劃中</option>
+<option value="ongoing">辦理中</option><option value="completed">已完成</option>
+</select>
+<div class="muted" id="count"></div>
+</div>
+<div id="list"></div>
+</aside>
+<div id="map"></div>
+<section id="detail"><p class="muted">請從左側列表或地圖選擇一個計畫。</p></section>
+<dialog id="dlgLogin">
+<form method="dialog">
+<h3>登入</h3>
+<p class="muted">輸入 Email,我們寄一組登入連結給你。</p>
+<input id="email" type="email" placeholder="you@example.com" style="width:100%;padding:8px">
+<p><button id="sendLink" type="button" class="pri">寄送登入連結</button> <button>關閉</button></p>
+<p id="loginMsg" class="muted"></p>
+</form>
+</dialog>
+<dialog id="dlgNotify">
+<form method="dialog">
+<h3>通知設定</h3>
+<p class="muted">產生綁定碼後,把 8 碼傳給 Bot 即可綁定(15 分鐘內有效)。</p>
+<p><button id="codeTg" type="button">綁定 Telegram</button>
+<button id="codeLine" type="button">綁定 LINE</button></p>
+<div id="codeOut"></div>
+<p><button>關閉</button></p>
+</form>
+</dialog>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script>
+const C = window.APP_CONFIG;
+const sb = supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+const STATUS = { planned:"規劃中", ongoing:"辦理中", completed:"已完成", cancelled:"已取消" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (n, d = 0) => n == null ? "-" : Number(n).toLocaleString("zh-TW", { maximumFractionDigits: d });
+let projects = [], stages = [], markers = {}, selected = null, chart = null, user = null, followed = new Set();
+const map = L.map("map").setView([23.7, 120.95], 8);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(map);
+const layer = L.layerGroup().addTo(map);
+function stageColor(id) {
+if (!id) return "#9ca3af";
+const t = id / 10;
+return `hsl(${Math.round(30 + t * 100)},70%,42%)`;
+}
+async function init() {
+const [pr, st, co] = await Promise.all([
+sb.from("project_public").select("*").order("name"),
+sb.from("stage").select("*").order("seq"),
+sb.from("county").select("*").order("code"),
+]);
+if (pr.error) { $("list").innerHTML = `<p class="muted" style="padding:12px">資料載入失敗:${esc(pr.error.message)}。請確認 config.js 與資料庫權限。</p>`; return; }
+projects = pr.data; stages = st.data || [];
+const used = new Set(projects.map((p) => p.county_code));
+(co.data || []).filter((c) => used.has(c.code)).forEach((c) => $("county").add(new Option(c.name, c.code)));
+render();
+const { data } = await sb.auth.getSession();
+setUser(data.session?.user);
+sb.auth.onAuthStateChange((_e, s) => setUser(s?.user));
+const id = new URLSearchParams(location.search).get("p");
+if (id) select(id);
+}
+function filtered() {
+const q = $("q").value.trim().toLowerCase(), c = $("county").value, s = $("status").value;
+return projects.filter((p) =>
+(!c || p.county_code === c) && (!s || p.status === s) &&
+(!q || p.name.toLowerCase().includes(q) || (p.alt_names || []).some((a) => a.toLowerCase().includes(q)) ||
+(p.county_name || "").includes(q)));
+}
+function render() {
+const rows = filtered();
+$("count").textContent = `共 ${rows.length} 個計畫`;
+$("list").innerHTML = rows.map((p) => {
+const st = stages.find((s) => s.id === p.current_stage_id);
+return `<div class="item ${selected === p.id ? "sel" : ""}" data-id="${p.id}">
+<b>${esc(p.name)}</b>${p.needs_review ? ' <span class="tag">待確認</span>' : ""}
+<small>${esc(p.county_name)}・${STATUS[p.status] || ""}${st ? "・" + esc(st.name) : ""}</small></div>`;
+}).join("") || '<p class="muted" style="padding:12px">沒有符合的計畫。</p>';
+document.querySelectorAll(".item").forEach((el) => el.onclick = () => select(el.dataset.id));
+layer.clearLayers(); markers = {};
+rows.filter((p) => p.lat != null && p.lng != null).forEach((p) => {
+const m = L.circleMarker([p.lat, p.lng], { radius: 9, color: "#fff", weight: 2, fillColor: stageColor(p.current_stage_id), fillOpacity: 0.95 })
+.bindTooltip(esc(p.name)).on("click", () => select(p.id)).addTo(layer);
+markers[p.id] = m;
+});
+}
+async function select(id) {
+selected = id;
+const p = projects.find((x) => x.id === id);
+if (!p) return;
+render();
+history.replaceState(null, "", `?p=${id}`);
+if (p.lat != null) map.flyTo([p.lat, p.lng], 13);
+const [ev, docs] = await Promise.all([
+sb.from("project_stage_event").select("*").eq("project_id", id),
+sb.from("project_document").select("*").eq("project_id", id).order("published_on", { ascending: false, nullsFirst: false }),
+]);
+const events = Object.fromEntries((ev.data || []).map((e) => [e.stage_id, e]));
+const cur = p.current_stage_id || 0;
+const tl = stages.map((s) => {
+const e = events[s.id];
+const cls = s.id === cur ? "cur" : e && e.is_expected ? "exp" : s.id < cur || (e && !e.is_expected) ? "done" : "";
+const date = e?.event_date ? e.event_date + (e.is_expected ? "(預計)" : "") : "";
+const note = e?.source_url ? `<a href="${esc(e.source_url)}" target="_blank" rel="noopener">${esc(e.note || "來源")}</a>` : esc(e?.note || "");
+return `<li class="${cls}"><span class="dot"></span><div><b>${esc(s.name)}</b> <span class="muted">${esc(date)}</span><div class="muted">${note}</div></div></li>`;
+}).join("");
+const DT = { main_plan: "主要計畫書", detailed_plan: "細部計畫書", announcement: "公告", public_hearing: "公聽會", approval: "核定/核准", map: "圖資", other: "其他" };
+const docHtml = (docs.data || []).map((d) =>
+`<a href="${esc(d.url)}" target="_blank" rel="noopener"><span class="tag">${DT[d.doc_type] || ""}</span>${esc(d.title)} <span class="muted">${d.published_on || ""}</span></a>`).join("")
+|| '<p class="muted">尚無文件連結。</p>';
+$("detail").innerHTML = `
+<h2>${esc(p.name)}</h2>
+<div class="muted">${esc(p.county_name)}・${STATUS[p.status] || ""}・主辦:${esc(p.agency_name || "未填")}・${p.area_hectare ? fmt(p.area_hectare, 2) + " 公頃" : "面積未填"}</div>
+${p.needs_review ? '<div class="warn">此計畫資料尚待人工確認。</div>' : ""}
+<p>${esc(p.summary || "")}</p>
+<button id="btnFollow" class="${followed.has(id) ? "on" : ""}">${followed.has(id) ? "✓ 已追蹤" : "追蹤此計畫"}</button>
+<h3>區段徵收流程</h3><ul class="timeline">${tl}</ul>
+<h3>農地實價登錄</h3>
+<div class="range">
+<button data-m="3">3 個月</button><button data-m="12" class="on">1 年</button><button data-m="36">3 年</button><button data-m="0">全部</button>
+<input type="date" id="dFrom"><span>~</span><input type="date" id="dTo">
+</div>
+<div id="stats"></div>
+<canvas id="chart" height="200"></canvas>
+<div id="tbl"></div>
+<h3>計畫書與政府資料</h3><div class="docs">${docHtml}</div>`;
+$("btnFollow").onclick = () => toggleFollow(id);
+document.querySelectorAll(".range button").forEach((b) => b.onclick = () => {
+document.querySelectorAll(".range button").forEach((x) => x.classList.remove("on"));
+b.classList.add("on");
+const m = +b.dataset.m, to = new Date(), from = new Date();
+if (m) from.setMonth(from.getMonth() - m); else from.setFullYear(2012);
+$("dFrom").value = from.toISOString().slice(0, 10); $("dTo").value = to.toISOString().slice(0, 10);
+loadPrices(id);
+});
+$("dFrom").onchange = $("dTo").onchange = () => { document.querySelectorAll(".range button").forEach((x) => x.classList.remove("on")); loadPrices(id); };
+document.querySelector('.range button[data-m="12"]').click();
+}
+async function loadPrices(id) {
+const args = { p_project: id, p_from: $("dFrom").value, p_to: $("dTo").value, p_bucket: 1000 };
+const [m, s] = await Promise.all([sb.rpc("project_price_stats", args), sb.rpc("project_price_summary", args)]);
+if (m.error) { $("stats").innerHTML = `<div class="warn">統計載入失敗:${esc(m.error.message)}</div>`; return; }
+const rows = m.data || [], sum = (s.data || [])[0];
+if (!sum || !sum.tx_count) {
+$("stats").innerHTML = '<div class="warn">此期間沒有農地交易資料(或此計畫尚未設定地段對照)。</div>';
+$("tbl").innerHTML = ""; if (chart) { chart.destroy(); chart = null; } return;
+}
+const low = sum.tx_count < 10;
+$("stats").innerHTML = `${low ? `<div class="warn">樣本僅 ${sum.tx_count} 筆,統計值僅供參考。</div>` : ""}
+<div class="stats">
+<div class="stat"><span class="muted">筆數</span><b>${fmt(sum.tx_count)}</b></div>
+<div class="stat"><span class="muted">中位數</span><b>${fmt(sum.median_price)}</b></div>
+<div class="stat"><span class="muted">平均數</span><b>${fmt(sum.mean_price)}</b></div>
+<div class="stat"><span class="muted">眾數(區間)</span><b>${sum.mode_bucket != null ? fmt(sum.mode_bucket) + "~" : "-"}</b></div>
+</div><div class="muted">單價單位:元/㎡;眾數以每 1,000 元為一組。</div>`;
+const labels = rows.map((r) => r.month.slice(0, 7));
+if (chart) chart.destroy();
+chart = new Chart($("chart"), {
+data: { labels, datasets: [
+{ type: "bar", label: "交易筆數", data: rows.map((r) => r.tx_count), yAxisID: "y2", backgroundColor: "#cbd5e1" },
+{ type: "line", label: "中位數", data: rows.map((r) => r.median_price), yAxisID: "y", borderColor: "#0b6e4f", tension: .2 },
+{ type: "line", label: "平均數", data: rows.map((r) => r.mean_price), yAxisID: "y", borderColor: "#f59e0b", tension: .2 } ] },
+options: { scales: { y: { title: { display: true, text: "元/㎡" } }, y2: { position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "筆數" } } } },
+});
+$("tbl").innerHTML = `<table><tr><th>月份</th><th>筆數</th><th>中位數</th><th>平均數</th><th>眾數區間</th></tr>` +
+rows.slice().reverse().map((r) => `<tr><td>${r.month.slice(0, 7)}${r.low_sample ? " ⚠" : ""}</td><td>${r.tx_count}</td><td>${fmt(r.median_price)}</td><td>${fmt(r.mean_price)}</td><td>${r.mode_bucket != null ? fmt(r.mode_bucket) + "~" : "-"}</td></tr>`).join("") + "</table>";
+}
+// ----- 登入與追蹤 -----
+async function setUser(u) {
+user = u || null;
+$("who").textContent = user ? user.email : "";
+$("btnLogin").textContent = user ? "登出" : "登入";
+$("btnNotify").style.display = user ? "" : "none";
+followed = new Set();
+if (user) {
+const { data } = await sb.from("subscription").select("project_id");
+followed = new Set((data || []).map((r) => r.project_id));
+}
+if (selected) { const b = $("btnFollow"); if (b) { b.className = followed.has(selected) ? "on" : ""; b.textContent = followed.has(selected) ? "✓ 已追蹤" : "追蹤此計畫"; } }
+}
+$("btnLogin").onclick = () => user ? sb.auth.signOut() : $("dlgLogin").showModal();
+$("sendLink").onclick = async () => {
+const email = $("email").value.trim();
+if (!email) return;
+const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href } });
+$("loginMsg").textContent = error ? "寄送失敗:" + error.message : "已寄出,請到信箱點擊連結。";
+};
+async function toggleFollow(id) {
+if (!user) { $("dlgLogin").showModal(); return; }
+if (followed.has(id)) {
+await sb.from("subscription").delete().eq("project_id", id);
+followed.delete(id);
+} else {
+const { error } = await sb.from("subscription").insert({ user_id: user.id, project_id: id, channels: ["telegram", "line"] });
+if (error) { alert("追蹤失敗:" + error.message); return; }
+followed.add(id);
+}
+setUser(user);
+}
+$("btnNotify").onclick = () => { $("codeOut").innerHTML = ""; $("dlgNotify").showModal(); };
+async function makeCode(channel) {
+const { data, error } = await sb.rpc("create_link_code", { p_channel: channel });
+if (error) { $("codeOut").textContent = "失敗:" + error.message; return; }
+const where = channel === "telegram"
+? `<a target="_blank" rel="noopener" href="https://t.me/${esc(C.TELEGRAM_BOT_NAME)}">開啟 Telegram Bot</a> 並傳送此碼`
+: `加入 LINE 官方帳號 ${esc(C.LINE_OA_ID)} 並傳送此碼`;
+$("codeOut").innerHTML = `<div class="warn">綁定碼:<b style="font-size:20px;letter-spacing:2px">${esc(data)}</b><br>${where}</div>`;
+}
+$("codeTg").onclick = () => makeCode("telegram");
+$("codeLine").onclick = () => makeCode("line");
+["q", "county", "status"].forEach((id) => $(id).addEventListener("input", render));
+init();
+</script>
+</body>
+</html>
